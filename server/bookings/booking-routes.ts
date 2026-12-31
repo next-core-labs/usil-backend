@@ -6,6 +6,7 @@ import {
   BOOKING_IN_PROGRESS_STATUS,
   CANCELLING_BOOKING_STATUSES,
   CLOSED_BOOKING_STATUSES,
+  type ClientIdentity,
   bookedListingIds,
   bookingRefundPending,
   bookingTotalHalalas,
@@ -84,6 +85,8 @@ export type BookingService = BookingStore & {
   canRead: (actor: BookingActor | null, booking: PlatformBooking) => boolean;
   /** Another live booking holding this order's listings on its date (`null` = the date is its own). */
   slotConflictFor: (booking: PlatformBooking) => SlotConflict | null;
+  /** The client deleted their account. */
+  releaseClient: (identity: ClientIdentity) => void;
 };
 
 const BOOKING_LIMIT = 10;
@@ -925,5 +928,26 @@ export function registerBookingRoutes(
     return after;
   }
 
-  return Object.assign(store, { actorFromRequest: auth.userFromRequest, canRead, markPaidFromMoyasar, slotConflictFor });
+  /**
+   * The client deleted their account: open orders they never paid for are
+   * cancelled (freeing the date and closing the pay link), then every order
+   * lets go of their details as soon as it can.
+   */
+  function releaseClient(identity: ClientIdentity) {
+    for (const row of store.listForClient(identity)) {
+      if (row.paymentStatus === 'paid' || CLOSED_BOOKING_STATUSES.includes(row.status)) continue;
+      const ended = store.cancel(row.id, {
+        cancelledAt: now().toISOString(),
+        cancelledBy: 'client',
+        refundPercent: 0,
+        refundHalalas: 0,
+        refundStatus: 'not_applicable',
+        note: 'أُلغي لأن العميل حذف حسابه قبل الدفع.',
+      });
+      if (ended) cancelUnpaidInvoice(ended);
+    }
+    store.forgetClient(identity, now());
+  }
+
+  return Object.assign(store, { releaseClient, actorFromRequest: auth.userFromRequest, canRead, markPaidFromMoyasar, slotConflictFor });
 }

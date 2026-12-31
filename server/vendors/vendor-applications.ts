@@ -530,8 +530,18 @@ export function createVendorApplicationStore(dataDir: string) {
     return row;
   }
 
+  /** National ID, IBAN and password hash leave with the account that applied. */
+  function removeForEmail(email: string): void {
+    const key = String(email || '').trim().toLowerCase();
+    if (!key) return;
+    const rows = readAll();
+    const kept = rows.filter((row) => row.email !== key);
+    if (kept.length !== rows.length) writeAll(kept);
+  }
+
   return {
     file,
+    removeForEmail,
     list: readAll,
     findByEmail,
     findById,

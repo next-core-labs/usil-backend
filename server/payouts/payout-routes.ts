@@ -188,5 +188,5 @@ export function registerPayoutRoutes(app: Express, auth: AuthApi, dataDir: strin
     }
   });
 
-  return store;
+  return Object.assign(store, { earningsFor });
 }

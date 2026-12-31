@@ -114,6 +114,15 @@ export function pushStaffVendorApplication(projectName: string): void {
   });
 }
 
+/** Reported content has to be looked at within a day, so the owner hears about it at once. */
+export function pushStaffReport(title: string): void {
+  pushToStaff({
+    title: 'بلاغ جديد عن محتوى',
+    body: `${title} — البلاغ في رسائل الدعم.`,
+    links: { owner: '/#/support' },
+  });
+}
+
 export function pushStaffPayoutRequested(vendorName: string, amount: number): void {
   pushToStaff({
     title: 'طلب سحب أرباح جديد',
