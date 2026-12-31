@@ -47,6 +47,8 @@ export type Conversation = {
    * timestamp, because two messages can share a millisecond.
    */
   readSeq: Partial<Record<ChatSide, number>>;
+  /** The side that blocked the other; nobody can write until that side unblocks. */
+  blockedBy?: ChatSide;
   createdAt: string;
   updatedAt: string;
 };
@@ -65,6 +67,8 @@ const MAX_CONTEXT_ID = 80;
 const MAX_CONTEXT_TITLE = 160;
 
 export const CHAT_BODY_REQUIRED = 'اكتب رسالتك أولاً.';
+export const CHAT_BLOCKED_BY_YOU = 'حظرت هذا الطرف. ألغِ الحظر لتراسله.';
+export const CHAT_BLOCKED = 'لا يمكن إرسال رسائل في هذه المحادثة.';
 
 export function sideForRole(role: string | undefined | null): ChatSide | null {
   if (role === 'client') return 'client';
@@ -227,6 +231,9 @@ export function createChatStore(dataDir: string) {
   ): ChatMessage {
     const rows = load();
     const row = findOwned(rows, id, viewer);
+    if (row.blockedBy) {
+      throw new ChatStoreError(row.blockedBy === viewer.side ? CHAT_BLOCKED_BY_YOU : CHAT_BLOCKED, 403);
+    }
     const message: ChatMessage = {
       id: newId('msg'),
       seq: (row.messages[row.messages.length - 1]?.seq || 0) + 1,
@@ -257,6 +264,21 @@ export function createChatStore(dataDir: string) {
     save(rows);
   }
 
+  /** Only between a client and a vendor, and only the side that blocked can lift it. */
+  function setBlocked(id: string, viewer: ChatViewer, blocked: boolean): Conversation {
+    const rows = load();
+    const row = findOwned(rows, id, viewer);
+    if (row.kind !== 'client_vendor') throw new ChatStoreError('لا يمكن حظر فريق يوصل.', 400);
+    if (row.blockedBy && row.blockedBy !== viewer.side) {
+      if (blocked) return row;
+      throw new ChatStoreError(CHAT_BLOCKED, 403);
+    }
+    if (blocked) row.blockedBy = viewer.side;
+    else delete row.blockedBy;
+    save(rows);
+    return row;
+  }
+
   /** Threads of a deleted account — on either side — go with it. */
   function removeForUser(userId: string): number {
     if (!userId) return 0;
@@ -266,7 +288,7 @@ export function createChatStore(dataDir: string) {
     return rows.length - kept.length;
   }
 
-  return { list, unreadCount, get, hasPair, open, send, markRead, removeForUser };
+  return { list, unreadCount, get, hasPair, open, send, markRead, setBlocked, removeForUser };
 }
 
 export type ChatStore = ReturnType<typeof createChatStore>;

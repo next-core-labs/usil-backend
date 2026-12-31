@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { fs } from '../shared/data-fs.ts';
 import path from 'path';
 import type { Request, Response, NextFunction } from 'express';
-import { AVATAR_MAX_BYTES, dataUrlProblem, resolveUserAvatar, saveUpload } from './avatar';
+import { AVATAR_MAX_BYTES, dataUrlProblem, removeAvatarFiles, resolveUserAvatar, saveUpload } from './avatar';
 import { clientIp, createSlidingWindowLimiter, normalizeSaudiMobile } from '../shared/booking-guards';
 import { FOUNDER_ADMIN_EMAIL, isDummyEmail, purgeLiveDummyData, wipeAllVendorsAndDummyMedia } from './dummy-accounts';
 import { readJsonFile, writeJsonFile } from '../shared/json-file';
@@ -52,6 +52,9 @@ export type PublicUser = {
   emailVerified: boolean;
   socials?: VendorSocials;
 };
+
+/** An admin removed the account, or its owner did from inside the app. */
+export type AccountDeletedBy = 'admin' | 'self';
 
 type StoredUser = Omit<PublicUser, 'emailVerified'> & {
   passwordHash: string;
@@ -289,12 +292,18 @@ export function createAuth(dataDir: string, env: NodeJS.ProcessEnv = process.env
   const resetLimiter = createSlidingWindowLimiter(FORGOT_LIMIT * 2, FORGOT_WINDOW_MS);
   const loginLimiter = createSlidingWindowLimiter(LOGIN_LIMIT, LOGIN_WINDOW_MS);
   const loginAccountLimiter = createSlidingWindowLimiter(LOGIN_ACCOUNT_LIMIT, LOGIN_WINDOW_MS);
+  const selfDeleteLimiter = createSlidingWindowLimiter(LOGIN_LIMIT, LOGIN_WINDOW_MS);
   const resendLimiter = createSlidingWindowLimiter(EMAIL_RESEND_LIMIT, EMAIL_RESEND_WINDOW_MS);
   const verifyAttemptLimiter = createSlidingWindowLimiter(EMAIL_VERIFY_ATTEMPT_LIMIT, EMAIL_VERIFY_ATTEMPT_WINDOW_MS);
   /** Other modules clean up what a deleted account owned (workspace, photos, chats). */
-  const userDeletedListeners: Array<(user: PublicUser) => void> = [];
-  function onUserDeleted(listener: (user: PublicUser) => void) {
+  const userDeletedListeners: Array<(user: PublicUser, by: AccountDeletedBy) => void> = [];
+  function onUserDeleted(listener: (user: PublicUser, by: AccountDeletedBy) => void) {
     userDeletedListeners.push(listener);
+  }
+  /** Why an account can't delete itself yet (orders to deliver, money owed), or null. */
+  const selfDeleteChecks: Array<(user: PublicUser) => string | null> = [];
+  function onBeforeSelfDelete(check: (user: PublicUser) => string | null) {
+    selfDeleteChecks.push(check);
   }
 
   function publicUser(user: StoredUser): PublicUser {
@@ -1044,20 +1053,55 @@ export function createAuth(dataDir: string, env: NodeJS.ProcessEnv = process.env
     if (user.role === 'admin' && users.filter((item) => item.role === 'admin').length <= 1) {
       return res.status(400).json({ success: false, error: 'لا يمكن حذف آخر مدير لكل الحسابات.' });
     }
+    removeAccount(user, users, 'admin');
+    res.json({ success: true });
+  }
+
+  /** Drops the account, every session it had, its photos, and what other modules keep for it. */
+  function removeAccount(user: StoredUser, users: StoredUser[], by: AccountDeletedBy) {
     const removed = publicUser(user);
-    saveUsers(users.filter((item) => item.id !== id));
-    const sessions = loadSessions();
-    for (const [token, userId] of Object.entries(sessions)) {
-      if (userId === id) delete sessions[token];
-    }
-    saveSessions(sessions);
+    saveUsers(users.filter((item) => item.id !== user.id));
+    invalidateUserSessions(user.id);
     for (const listener of userDeletedListeners) {
       try {
-        listener(removed);
+        listener(removed, by);
       } catch (error) {
-        console.warn('[auth] cleanup after deleting', id, 'failed:', (error as Error)?.message || error);
+        console.warn('[auth] cleanup after deleting', user.id, 'failed:', (error as Error)?.message || error);
       }
     }
+    removeAvatarFiles(dataDir, user.id);
+  }
+
+  /**
+   * DELETE /api/auth/me — the signed-in person deletes their own account, from
+   * inside the app and without contacting support (App Store guideline
+   * 5.1.1(v)). The password is asked again so a borrowed phone can't do it.
+   */
+  function deleteOwnAccountHandler(req: Request, res: Response) {
+    const actor = userFromRequest(req);
+    if (!actor) return res.status(401).json({ success: false, error: 'يلزم تسجيل الدخول.' });
+    const users = loadUsers();
+    const user = users.find((item) => item.id === actor.id);
+    if (!user) return res.status(404).json({ success: false, error: 'الحساب غير موجود.' });
+    if (!selfDeleteLimiter.allow(user.id)) {
+      return res.status(429).json({ success: false, error: LOGIN_RATE_LIMIT });
+    }
+    if (!verifyPassword(String(req.body?.password || ''), user.passwordHash)) {
+      return res.status(403).json({ success: false, error: 'الرقم السري غير صحيح.' });
+    }
+    selfDeleteLimiter.reset(user.id);
+    if (isFounderAccount(user.email)) {
+      return res.status(400).json({ success: false, error: 'لا يمكن حذف حساب الإدارة الرئيسي.' });
+    }
+    if (user.role === 'admin' && users.filter((item) => item.role === 'admin').length <= 1) {
+      return res.status(400).json({ success: false, error: 'لا يمكن حذف آخر مدير لكل الحسابات.' });
+    }
+    for (const check of selfDeleteChecks) {
+      const reason = check(actor);
+      if (reason) return res.status(409).json({ success: false, error: reason });
+    }
+    removeAccount(user, users, 'self');
+    clearSessionCookie(res);
     res.json({ success: true });
   }
 
@@ -1388,7 +1432,9 @@ export function createAuth(dataDir: string, env: NodeJS.ProcessEnv = process.env
     createUserHandler,
     updateUserHandler,
     deleteUserHandler,
+    deleteOwnAccountHandler,
     onUserDeleted,
+    onBeforeSelfDelete,
     addVendorUser,
     checkApplicantAccount,
     ensureApplicantUser,

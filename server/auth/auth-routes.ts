@@ -26,6 +26,7 @@ type AuthApi = {
   createUserHandler: RouteHandler;
   updateUserHandler: RouteHandler;
   deleteUserHandler: RouteHandler;
+  deleteOwnAccountHandler: RouteHandler;
   requireRole: (roles: Array<'client' | 'vendor' | 'admin'>) => (
     req: Request,
     res: Response,
@@ -49,6 +50,7 @@ export function registerAuthRoutes(app: Express, auth: AuthApi, dataDir: string)
   app.post('/api/auth/logout', (req, res) => auth.logoutHandler(req, res));
   app.post('/api/auth/avatar', (req, res) => auth.avatarHandler(req, res));
   app.patch('/api/auth/me', (req, res) => auth.updateProfileHandler(req, res));
+  app.delete('/api/auth/me', (req, res) => auth.deleteOwnAccountHandler(req, res));
 
   app.get('/api/admin/users', (req, res) => auth.listUsersHandler(req, res));
   app.post('/api/admin/users', (req, res) => auth.createUserHandler(req, res));

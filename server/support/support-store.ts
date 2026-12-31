@@ -83,7 +83,16 @@ export function createSupportStore(dataDir: string) {
     return row;
   }
 
-  return { list, add, setStatus };
+  /** Messages a deleted account sent from its (verified) address. */
+  function removeForEmail(email: string): void {
+    const key = String(email || '').trim().toLowerCase();
+    if (!key) return;
+    const rows = list();
+    const kept = rows.filter((row) => row.email.trim().toLowerCase() !== key);
+    if (kept.length !== rows.length) writeJsonFile(file, kept);
+  }
+
+  return { list, add, setStatus, removeForEmail };
 }
 
 export type SupportStore = ReturnType<typeof createSupportStore>;

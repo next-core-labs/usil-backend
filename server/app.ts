@@ -23,6 +23,8 @@ import { registerSeoRoutes } from './seo/seo-routes.ts';
 import { registerSiteAppearanceRoutes } from './site/site-appearance-routes.ts';
 import { registerCategoryRoutes } from './catalog/category-routes.ts';
 import { registerSupportRoutes } from './support/support-routes.ts';
+import { registerContentReportRoutes } from './support/content-reports.ts';
+import { selfDeleteProblem } from './auth/self-delete.ts';
 import { registerTrendingRoutes } from './catalog/trending-routes.ts';
 import { registerVendorApplicationRoutes } from './vendors/vendor-application-routes.ts';
 import { registerVendorRoutes } from './vendors/vendor-routes.ts';
@@ -95,7 +97,8 @@ export function createApp({ rootDir, readIndexHtml }: AppOptions) {
   registerWhatsAppRoutes(app, auth, DATA_DIR);
   registerGeminiRoutes(app, { ai: aiRouter, dataDir: DATA_DIR, listVendorUsers: () => auth.listVendorUsers() });
 
-  registerSupportRoutes(app, auth, DATA_DIR);
+  const supportStore = registerSupportRoutes(app, auth, DATA_DIR);
+  const reportContent = registerContentReportRoutes(app, auth, supportStore);
   registerCityRequestRoutes(app, auth, DATA_DIR);
   registerVendorLeadRoutes(app, auth, DATA_DIR);
 
@@ -103,7 +106,7 @@ export function createApp({ rootDir, readIndexHtml }: AppOptions) {
   vendorStore.stripCatalogClonedListings(
     (Array.isArray(CATALOG_SERVICES) ? CATALOG_SERVICES : []).map((item: { id?: string }) => String(item.id || '')),
   );
-  registerVendorApplicationRoutes(app, auth, DATA_DIR);
+  const vendorApplications = registerVendorApplicationRoutes(app, auth, DATA_DIR);
 
   // Chat threads are only opened with approved vendors, named as the storefront names them.
   const chatStore = registerChatRoutes(app, auth, DATA_DIR, {
@@ -113,10 +116,18 @@ export function createApp({ rootDir, readIndexHtml }: AppOptions) {
       const projectName = String(vendorStore.getWorkspace(user.id).profile?.projectName || '').trim();
       return { id: user.id, name: projectName || user.name };
     },
+    report: reportContent,
   });
 
   // A deleted account takes its listings, uploaded photos and chat threads with it.
-  auth.onUserDeleted((user) => {
+  auth.onUserDeleted((user, by) => {
+    // Someone deleting their own account also takes back what they applied with (ID, IBAN)
+    // and wrote to support. Only a verified address proves those rows are theirs.
+    // Before purgeVendor: it keeps any photo another file still mentions.
+    if (by === 'self' && (user.emailVerified || user.role === 'vendor')) {
+      vendorApplications.removeForEmail(user.email);
+      supportStore.removeForEmail(user.email);
+    }
     vendorStore.purgeVendor(user.id);
     chatStore.removeForUser(user.id);
     pushStore.removeForUser(user.id);
@@ -131,7 +142,14 @@ export function createApp({ rootDir, readIndexHtml }: AppOptions) {
   const payLinks = registerVendorPayLinkRoutes(app, auth, DATA_DIR, { vendors: vendorStore, port: PORT });
   registerPaymentRoutes(app, { bookings: bookingStore, port: PORT, payLinks });
   // Vendor earnings (computed from paid orders) and their withdrawal requests.
-  registerPayoutRoutes(app, auth, DATA_DIR, { bookings: bookingStore, vendors: vendorStore, payLinks });
+  const payouts = registerPayoutRoutes(app, auth, DATA_DIR, { bookings: bookingStore, vendors: vendorStore, payLinks });
+
+  // Deleting an account must not strand a customer's paid event or a vendor's money.
+  auth.onBeforeSelfDelete((user) => (user.role === 'vendor' ? selfDeleteProblem(payouts.earningsFor(user.id)) : null));
+  auth.onUserDeleted((user, by) => {
+    if (by === 'self') bookingStore.releaseClient(user);
+  });
+  bookingStore.sweepForgottenClients();
 
   // Electronic contracts: the vendor issues, the client signs on a private /sign/<token> link.
   registerContractRoutes(app, auth, DATA_DIR, {
@@ -166,6 +184,9 @@ export function createApp({ rootDir, readIndexHtml }: AppOptions) {
   });
 
   const courierStore = registerCourierApplicationRoutes(app, auth, DATA_DIR);
+  auth.onUserDeleted((user, by) => {
+    if (by === 'self') courierStore.removeForUser(user.id);
+  });
   registerExternalBookingRoutes(app, auth, DATA_DIR, {
     listCourierOptions: (): CourierOption[] => {
       const accounts = auth.listUsersByRole('courier').map((user) => ({

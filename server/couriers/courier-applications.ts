@@ -216,8 +216,16 @@ export function createCourierApplicationStore(dataDir: string) {
     return row;
   }
 
+  function removeForUser(userId: string): void {
+    if (!userId) return;
+    const rows = readAll();
+    const kept = rows.filter((row) => row.applicantUserId !== userId);
+    if (kept.length !== rows.length) writeAll(kept);
+  }
+
   return {
     file,
+    removeForUser,
     list: readAll,
     findByNationalId,
     findById,

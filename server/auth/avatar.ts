@@ -155,6 +155,23 @@ export function resolveUserAvatar(
   return saveGeneratedAvatar(dataDir, user.id, user.name);
 }
 
+/** Every photo stored for an account: its uploads (`avatar-<id>-…`) and the generated SVG. */
+export function removeAvatarFiles(dataDir: string, userId: string): void {
+  const id = String(userId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!id) return;
+  const dir = uploadsDir(dataDir);
+  for (const name of fs.readdirSync(dir)) {
+    // The random tail is exactly 16 hex digits, so `usr-1` never matches `usr-12`'s files.
+    const rest = name.startsWith(`avatar-${id}`) ? name.slice(`avatar-${id}`.length) : null;
+    if (rest === null || !/^(-[0-9a-f]{16})?\.(jpg|png|webp|svg)$/.test(rest)) continue;
+    try {
+      fs.unlinkSync(path.join(dir, name));
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
 /** CSP for the server's own SVG avatars: no script, no network, sandboxed if opened directly. */
 export const UPLOADS_SVG_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 

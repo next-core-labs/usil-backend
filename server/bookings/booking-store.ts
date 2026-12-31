@@ -87,7 +87,26 @@ export type PlatformBooking = {
   cancellation?: BookingCancellation;
   /** Extra payments for an already-paid order — each owes a refund. */
   duplicatePayments?: DuplicatePayment[];
+  /** The client deleted their account: contact details go once the order no longer needs them. */
+  forgetClient?: true;
 };
+
+/** Shown in place of the name on an order whose client deleted their account. */
+export const DELETED_CLIENT_NAME = 'حساب محذوف';
+
+/** Days after the event before a deleted client's contact details leave a delivered order. */
+export const FORGET_CLIENT_AFTER_DAYS = 30;
+
+/**
+ * Whether an order still needs its client's name and mobile: a paid order that
+ * is not finished (the vendor has to reach them) or one still owed a refund.
+ */
+function needsClientContact(row: PlatformBooking, nowMs: number): boolean {
+  if (bookingRefundPending(row)) return true;
+  if (CLOSED_BOOKING_STATUSES.includes(row.status) || row.paymentStatus !== 'paid') return false;
+  const event = Date.parse(`${row.eventDate}T00:00:00+03:00`);
+  return Number.isFinite(event) && nowMs < event + FORGET_CLIENT_AFTER_DAYS * 24 * 60 * 60 * 1000;
+}
 
 /** Identifiers a Moyasar callback or webhook can arrive with. */
 export type MoyasarSettlement = {
@@ -385,6 +404,41 @@ export function createBookingStore(dataDir: string) {
     return item;
   }
 
+  /**
+   * Strips the client from orders marked `forgetClient` that no longer need
+   * them. The order itself stays: it is the vendor's and Usil's sales record.
+   */
+  function sweepForgottenClients(at: Date = new Date()): number {
+    const rows = list();
+    let swept = 0;
+    for (const row of rows) {
+      if (!row.forgetClient || needsClientContact(row, at.getTime())) continue;
+      row.name = DELETED_CLIENT_NAME;
+      row.phone = '';
+      row.email = '';
+      row.notes = '';
+      delete row.userId;
+      delete row.forgetClient;
+      swept += 1;
+    }
+    if (swept) save(rows);
+    return swept;
+  }
+
+  /** The client deleted their account: marks their orders, then strips what can go now. */
+  function forgetClient(identity: ClientIdentity, at: Date = new Date()): void {
+    const rows = list();
+    let marked = false;
+    for (const row of rows) {
+      if (!clientOwnsBooking(identity, row)) continue;
+      row.forgetClient = true;
+      marked = true;
+    }
+    if (!marked) return;
+    save(rows);
+    sweepForgottenClients(at);
+  }
+
   /** `false` when no row had that id. */
   function remove(id: string): boolean {
     const rows = list();
@@ -584,6 +638,8 @@ export function createBookingStore(dataDir: string) {
     updateStatus,
     cancel,
     remove,
+    forgetClient,
+    sweepForgottenClients,
     attachInvoice,
     markPaidFromMoyasar,
   };

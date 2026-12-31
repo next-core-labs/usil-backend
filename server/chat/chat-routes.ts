@@ -8,8 +8,9 @@ import {
   type ChatViewer,
 } from './chat-store.ts';
 import { createSlidingWindowLimiter } from '../shared/booking-guards.ts';
+import { parseReportReason, REPORT_REASON_REQUIRED, type ContentReport } from '../support/content-reports.ts';
 
-type ChatUser = { id: string; role: string; name?: string };
+type ChatUser = { id: string; role: string; name?: string; email?: string; phone?: string };
 
 type AuthApi = {
   requireRole: (roles: Array<'client' | 'vendor' | 'admin'>) => (
@@ -22,6 +23,8 @@ type AuthApi = {
 export type ChatRouteDeps = {
   /** A public (approved) vendor and the name the storefront shows for it, or null. */
   findVendor: (vendorId: string) => { id: string; name: string } | null;
+  /** Hands a reported thread to the owner. */
+  report?: (report: ContentReport) => void;
 };
 
 /** Generous for a live conversation, tight enough to stop a script flooding a thread. */
@@ -155,6 +158,46 @@ export function registerChatRoutes(app: Express, auth: AuthApi, dataDir: string,
         context: parseChatContext(req.body?.context),
       });
       res.status(201).json({ success: true, data: message });
+    } catch (error) {
+      fail(res, error);
+    }
+  });
+
+  /** `{ blocked: true | false }` — stops both sides writing until the blocker lifts it. */
+  app.post('/api/chats/:id/block', guard, (req: Request, res: Response) => {
+    const viewer = viewerOf(req, res);
+    if (!viewer) return;
+    try {
+      const row = store.setBlocked(String(req.params.id), viewer, req.body?.blocked !== false);
+      res.json({ success: true, data: { blockedBy: row.blockedBy || null } });
+    } catch (error) {
+      fail(res, error);
+    }
+  });
+
+  /** `{ reason, details? }` — sends the thread's latest messages to the owner for review. */
+  app.post('/api/chats/:id/report', guard, (req: Request, res: Response) => {
+    const viewer = viewerOf(req, res);
+    if (!viewer) return;
+    const reason = parseReportReason(req.body?.reason);
+    if (!reason) return res.status(400).json({ success: false, error: REPORT_REASON_REQUIRED });
+    if (!messageLimiter.allow(`chat-report:${viewer.userId}`)) {
+      return res.status(429).json({ success: false, error: RATE_LIMITED });
+    }
+    try {
+      const row = store.get(String(req.params.id), viewer);
+      const user = userOf(req);
+      deps.report?.({
+        subject: `محادثة مع ${viewer.side === 'client' ? row.vendorName : row.clientName || 'عميل'} (${row.id})`,
+        reason,
+        details: String(req.body?.details || ''),
+        excerpt: row.messages
+          .filter((message) => message.side !== viewer.side)
+          .slice(-5)
+          .map((message) => message.body),
+        reporter: { name: user.name || '', email: user.email || '', phone: user.phone || '' },
+      });
+      res.status(201).json({ success: true });
     } catch (error) {
       fail(res, error);
     }

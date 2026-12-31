@@ -94,8 +94,8 @@ export function defaultSeoSettings(): SeoSettings {
         title: 'سياسة الخصوصية | يوصل',
         titleEn: 'Privacy Policy | Usil',
         description:
-          'سياسة خصوصية يوصل: بيانات الحساب والحجز تُعالج في السعودية لتشغيل الخدمة ومنع الاحتيال — دون بيع بياناتك لإعلانات طرف ثالث.',
-        descriptionEn: 'Usil privacy policy: account and booking data are processed in Saudi Arabia to run the service.',
+          'سياسة خصوصية يوصل: بيانات الحساب والحجز لتشغيل الخدمة ومنع الاحتيال فقط — دون بيع بياناتك لإعلانات طرف ثالث.',
+        descriptionEn: 'Usil privacy policy: account and booking data are used only to run the service and prevent fraud.',
       },
       terms: {
         title: 'شروط الاستخدام | يوصل',
